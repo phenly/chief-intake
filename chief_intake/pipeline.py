@@ -79,8 +79,6 @@ def _record(cfg: Config, db: StateDB, row: NoteRow, note: IntakeNote,
                 n += 1
             row.image_paths.append((Path(cfg.inbox_dir) / render.image_name(
                 base, n, media.vault_suffix(attachment.path))).as_posix())
-            if attachment.path.suffix.lower() in media.VIEWABLE_CONVERT:
-                row.image_paths.append(str(Path(row.image_paths[-1]).with_suffix('.jpg')))
             n += 1
         db.upsert(row)
     if previous and row.record_path != previous.record_path:
@@ -96,18 +94,12 @@ def _record(cfg: Config, db: StateDB, row: NoteRow, note: IntakeNote,
     row.image_sha256 = []
     targets = iter(row.image_paths)
     for attachment in note.attachments:
-        original = cleanup.vault_path(cfg, next(targets))
-        media.vault_copy(attachment.path, original, runner)
-        written = [original]
-        target = original
-        if original.suffix.lower() in media.VIEWABLE_CONVERT:
-            target = cleanup.vault_path(cfg, next(targets))
-            media.vault_copy(attachment.path, target, runner)
-            written.append(target)
-        for path in written:
-            digest = media.sha256_file(path)
-            row.image_sha256.append(digest)
-            db.remember_output(path.relative_to(cfg.vault).as_posix(), digest, eligible=False)
+        # One vault file per photo (HEIC/HEIF converted to JPEG).
+        target = cleanup.vault_path(cfg, next(targets))
+        media.vault_copy(attachment.path, target, runner)
+        digest = media.sha256_file(target)
+        row.image_sha256.append(digest)
+        db.remember_output(target.relative_to(cfg.vault).as_posix(), digest, eligible=False)
         images.append((target.name, media.pdf_page_count(target) if target.suffix.lower() == '.pdf' else None))
     text = render.render_record(note, extraction, compute_flags(extraction, now.date(), cfg.act_by_days),
                                 images, now.date(), row.fingerprint, cfg.user_name,

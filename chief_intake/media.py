@@ -93,15 +93,15 @@ VIEWABLE_CONVERT = {".heic", ".heif"}
 
 
 def vault_suffix(path: Path) -> str:
-    """Original suffix retained in the vault."""
+    """Suffix of the one file kept in the vault: HEIC/HEIF become JPEG, others keep theirs."""
     suffix = path.suffix.lower()
-    return suffix
+    return ".jpg" if suffix in VIEWABLE_CONVERT else suffix
 
 
 def vault_copy(source: Path, target: Path, runner: Runner) -> None:
-    """Copy original bytes, or explicitly create a JPEG viewing derivative."""
+    """Copy original bytes, or convert HEIC/HEIF to the single vault JPEG."""
     if source.suffix.lower() in VIEWABLE_CONVERT and target.suffix.lower() == ".jpg":
-        result = runner(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "85",
+        result = runner(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "92",
                          str(source), "--out", str(target)])
         if result.returncode != 0 or not target.exists():
             raise MediaError(f"sips failed: {result.stderr}")

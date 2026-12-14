@@ -124,12 +124,12 @@ def test_vault_copy_converts_heic_and_copies_others(tmp_path):
     def run(argv):
         calls.append(argv); Path(argv[-1]).write_bytes(b"jpeg"); return CompletedProcess(argv, 0, "", "")
     heic = tmp_path / "IMG.HEIC"; heic.write_bytes(b"heic")
-    assert vault_suffix(heic) == ".heic"
-    vault_copy(heic, tmp_path / "out.heic", run)
-    assert (tmp_path / "out.heic").read_bytes() == b"heic"
-    assert not calls
+    assert vault_suffix(heic) == ".jpg"
+    assert vault_suffix(tmp_path / "x.HEIF") == ".jpg"
+    assert vault_suffix(tmp_path / "x.PNG") == ".png"
     vault_copy(heic, tmp_path / "out.jpg", run)
     assert calls and calls[0][:3] == ["sips", "-s", "format"]
+    assert calls[0][calls[0].index("formatOptions") + 1] == "92"
     pdf = tmp_path / "a.pdf"; pdf.write_bytes(b"%PDF")
     vault_copy(pdf, tmp_path / "b.pdf", run)
     assert (tmp_path / "b.pdf").read_bytes() == b"%PDF" and len(calls) == 1

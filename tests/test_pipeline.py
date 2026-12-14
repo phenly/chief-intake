@@ -290,7 +290,7 @@ def test_fresh_deletion_after_retention_and_original_image_integrity(env):
 
 
 @pytest.mark.parametrize('extension', ['heic', 'heif'])
-def test_heic_original_and_viewing_copy_are_tracked_and_verified(env, tmp_path, monkeypatch, extension):
+def test_heic_becomes_one_tracked_and_verified_jpeg(env, tmp_path, monkeypatch, extension):
     from chief_intake.media import sha256_file
     cfg, source, _, control, gitvault, _ = env
     original = tmp_path / ('synthetic.' + extension)
@@ -306,14 +306,15 @@ def test_heic_original_and_viewing_copy_are_tracked_and_verified(env, tmp_path, 
     monkeypatch.setattr(pipeline, "command_runner", convert)
     assert invoke(env).success
     row = rows(env)[0]
-    assert [Path(p).suffix for p in row.image_paths] == ['.' + extension, '.jpg']
-    assert (cfg.vault / row.image_paths[0]).read_bytes() == original.read_bytes()
-    assert row.image_sha256 == [sha256_file(cfg.vault / p) for p in row.image_paths]
+    # One file per photo: the JPEG only, no HEIC copy in the vault.
+    assert [Path(p).suffix for p in row.image_paths] == ['.jpg']
+    assert not list(cfg.inbox_path.glob('*.' + extension))
+    assert (cfg.vault / row.image_paths[0]).read_bytes() == b'synthetic viewing JPEG'
+    assert row.image_sha256 == [sha256_file(cfg.vault / row.image_paths[0])]
     text = (cfg.vault / row.record_path).read_text()
-    assert '![[%s]]' % Path(row.image_paths[1]).name in text
-    assert '![[%s]]' % Path(row.image_paths[0]).name not in text
+    assert '![[%s]]' % Path(row.image_paths[0]).name in text
     assert gitvault.check_ignored(row.image_paths)
-    # Corrupt only the original: the JPEG cannot authorize source deletion.
+    # A changed JPEG cannot authorize source deletion.
     (cfg.vault / row.image_paths[0]).write_bytes(b'changed')
     result = pipeline.run(*env[:5], NOW + timedelta(days=14))
     assert not control.deleted
