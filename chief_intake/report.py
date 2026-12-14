@@ -13,10 +13,10 @@ from typing import Literal
 from .render import sanitize_field
 
 Category = Literal["overdue", "due_soon", "routed", "updated", "couldnt", "waiting",
-                   "not_committed", "cleanup"]
+                   "sweep", "not_committed", "cleanup"]
 CATEGORIES = (("overdue", "Overdue"), ("due_soon", "Due soon"), ("routed", "Routed"),
               ("updated", "Updated"), ("couldnt", "Couldn't process"), ("waiting", "Waiting"),
-              ("not_committed", "Not committed"), ("cleanup", "Cleanup"))
+              ("sweep", "Sweep"), ("not_committed", "Not committed"), ("cleanup", "Cleanup"))
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ def render_run_section(run_time: datetime, items: list[ReportItem]) -> str:
     count_line = [f"{len(processed)} processed"]
     for key, label in (("overdue", "overdue"), ("due_soon", "due soon"),
                        ("couldnt", "couldn't process"), ("waiting", "waiting"),
-                       ("not_committed", "not committed"), ("cleanup", "cleanup")):
+                       ("sweep", "sweep recorded"), ("not_committed", "not committed"), ("cleanup", "cleanup")):
         if counts[key]:
             count_line.append(f"{counts[key]} {label}")
     lines = [f"## Run {run_time:%H:%M}", "", " · ".join(count_line)]

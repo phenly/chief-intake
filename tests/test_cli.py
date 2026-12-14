@@ -41,12 +41,12 @@ def test_run_wiring(setup, monkeypatch, capsys, tmp_path):
 def test_status_json_and_doctor_format(setup, monkeypatch, capsys):
     cfg, source, control, git = setup
     assert cli.main(['status', '--json']) == 0
-    assert json.loads(capsys.readouterr().out) == {'notes': [], 'last_run': None}
+    assert json.loads(capsys.readouterr().out) == {'notes': [], 'last_run': None, 'cleanup_failing': []}
     monkeypatch.setattr(cli.shutil, 'which', lambda _: '/synthetic/claude')
     cli.report.write_last_run(cfg.state_dir, {'success': True, 'trigger': 'preflight', 'preflight': True})
     assert cli.doctor(cfg, source, control, git, lambda a: CompletedProcess(a, 0)) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 9 and all(line.startswith('PASS ') and ' — ' in line for line in lines)
+    assert len(lines) == 10 and all(line.startswith('PASS ') and ' — ' in line for line in lines)
     monkeypatch.setattr(cli.shutil, 'which', lambda _: None)
     assert cli.doctor(cfg, source, control, git, lambda a: CompletedProcess(a, 1)) == 1
     assert 'FAIL claude on PATH — Install' in capsys.readouterr().out
@@ -131,3 +131,29 @@ def test_terminal_success_cannot_mask_scheduled_failure(setup, monkeypatch, caps
     assert 'FAIL last scheduled run outcome' in capsys.readouterr().out
     cli.report.write_last_run(cfg.state_dir, {'success': True, 'trigger': 'preflight'})
     assert cli.doctor(cfg, source, control, git, lambda a: CompletedProcess(a, 0)) == 0
+
+
+def test_status_and_doctor_surface_repeated_cleanup_failures(setup, monkeypatch, capsys):
+    from datetime import datetime
+    from chief_intake.models import NoteRow
+    from chief_intake.state import StateDB
+    cfg, source, control, git = setup
+    monkeypatch.setattr(cli.shutil, 'which', lambda _: '/synthetic/claude')
+    cli.report.write_last_run(cfg.state_dir, {'success': True, 'trigger': 'preflight', 'preflight': True})
+    with StateDB(cfg.state_dir / 'state.db') as db:
+        db.upsert(NoteRow('n1', 'f1', datetime(2026, 11, 1), status='done', title='Sample'))
+        for _ in range(2):
+            db.record_cleanup_failure('n1', 'Sample', 'boom')
+    assert cli.main(['status']) == 0
+    assert 'WARNING' not in capsys.readouterr().out
+    assert cli.doctor(cfg, source, control, git, lambda a: CompletedProcess(a, 0)) == 0
+    capsys.readouterr()
+    with StateDB(cfg.state_dir / 'state.db') as db:
+        db.record_cleanup_failure('n1', 'Sample', 'boom')
+    assert cli.main(['status']) == 0
+    out = capsys.readouterr().out
+    assert 'WARNING: cleanup has failed on 3+ consecutive runs for 1 note' in out and 'boom' in out
+    assert cli.main(['status', '--json']) == 0
+    assert json.loads(capsys.readouterr().out)['cleanup_failing'][0]['failures'] == 3
+    assert cli.doctor(cfg, source, control, git, lambda a: CompletedProcess(a, 0)) == 1
+    assert 'FAIL cleanup failing repeatedly — ' in capsys.readouterr().out

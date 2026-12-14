@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import board, cleanup, media, render, report
+from . import board, cleanup, media, render, report, sweep
 from .config import Config
 from .dates import compute_flags
 from .extract import extract_with_escalation, extraction_from_json, extraction_to_json
@@ -131,6 +131,7 @@ def _execute(cfg: Config, source: NotesSource, extractor: Extractor, control: No
              dry_run: bool, limit: int | None) -> None:
     paths: set[str] = set()
     report_rows: list[NoteRow] = []
+    sweep_rows: list[NoteRow] = []
     board_safe = True
     git_ready = True
     if not dry_run and cfg.git_commit:
@@ -197,6 +198,11 @@ def _execute(cfg: Config, source: NotesSource, extractor: Extractor, control: No
         result.items.append(report.ReportItem('not_committed', 'board not committed: other uncommitted edits'))
     for row, note in queue:
         try:
+            if note is not None and sweep.is_marker(note) and not row.extraction_json:
+                # A marker only leaves a trace: no extraction, record or board line.
+                result.items.append(report.ReportItem('sweep', f'Sweep recorded: captured {sweep.captured_date(note).isoformat()}'))
+                sweep_rows.append(row)
+                continue
             if not row.extraction_json:
                 if note is None:
                     raise ValueError('note unavailable before record stage')
@@ -287,11 +293,13 @@ def _execute(cfg: Config, source: NotesSource, extractor: Extractor, control: No
                                                  report.render_run_section(now, result.items))
         if result.report_path:
             paths.add(result.report_path.relative_to(cfg.vault).as_posix())
-        for row in report_rows:
+        for row in report_rows + sweep_rows:
             row.stage_report_at = now
             db.upsert(row)
             row.status, row.completed_at = DONE, now
             row.last_error = None
+            if row in sweep_rows:
+                row.stage_record_at = row.stage_board_at = now
             db.upsert(row)
             db.supersede_older(row.note_id, row.fingerprint)
     except Exception as exc:
@@ -325,7 +333,8 @@ def _execute(cfg: Config, source: NotesSource, extractor: Extractor, control: No
         images = [p for row in retry for p in row.image_paths]
         if not git.check_ignored(images):
             raise ValueError('intake images are not ignored; commit refused')
-        outcome = git.commit(sorted(paths), f'Chief Intake: {len(report_rows)} processed (run {now:%Y-%m-%d %H:%M})')
+        outcome = git.commit(sorted(paths), f'Chief Intake: {len(report_rows)} processed'
+                              f'{", sweep recorded" if sweep_rows else ""} (run {now:%Y-%m-%d %H:%M})')
         if outcome not in ('committed', 'nothing'):
             raise ValueError(outcome)
         db.committed_outputs(sorted(paths))
@@ -333,6 +342,8 @@ def _execute(cfg: Config, source: NotesSource, extractor: Extractor, control: No
             record_output = db.output(row.record_path) if row.record_path else None
             report_relative = (Path(cfg.inbox_dir) / f'Intake Run {row.stage_report_at:%Y-%m-%d}.md').as_posix() if row.stage_report_at else None
             report_output = db.output(report_relative) if report_relative else None
+            if row.record_path is None and sweep.is_marker_title(row.title):
+                record_output = report_output  # a marker has no record file
             if (not record_output or record_output['pending'] or
                     not report_output or report_output['pending']):
                 continue

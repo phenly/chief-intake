@@ -76,12 +76,25 @@ def preflight(cfg: config.Config, source: NotesSource, control: NotesControl, no
     return 0 if outcome['success'] else 1
 
 
+CLEANUP_FAILURE_RUNS = 3
+
+
+def cleanup_failing(cfg: config.Config) -> list[dict]:
+    db_path = cfg.state_dir / 'state.db'
+    if not db_path.exists():
+        return []
+    with StateDB(db_path, read_only=True) as db:
+        return db.stuck_cleanup(CLEANUP_FAILURE_RUNS)
+
+
 def status(cfg: config.Config, source: NotesSource) -> dict:
     notes = source.list_notes()
     rows = []
+    failing: list[dict] = []
     db_path = cfg.state_dir / 'state.db'
     db = StateDB(db_path, read_only=True) if db_path.exists() else None
     try:
+        failing = db.stuck_cleanup(CLEANUP_FAILURE_RUNS) if db else []
         for note in notes:
             row = db.get(note.note_id, fingerprint(note)) if db else None
             rows.append({'note_id': note.note_id, 'title': note.title,
@@ -90,7 +103,7 @@ def status(cfg: config.Config, source: NotesSource) -> dict:
     finally:
         if db:
             db.close()
-    return {'notes': rows, 'last_run': last_run(cfg)}
+    return {'notes': rows, 'last_run': last_run(cfg), 'cleanup_failing': failing}
 
 
 def doctor(cfg: config.Config, source: NotesSource, control: NotesControl,
@@ -106,6 +119,8 @@ def doctor(cfg: config.Config, source: NotesSource, control: NotesControl,
          'Run chief-intake schedule install to build and sign the Chief Intake app.'),
         ('schedule loaded', lambda: runner(['launchctl', 'print', f'gui/{os.getuid()}/{schedule.default_label()}']).returncode == 0,
          'Run chief-intake schedule install.'),
+        ('cleanup failing repeatedly', lambda: not cleanup_failing(cfg),
+         'Run chief-intake cleanup --dry-run, read the "Deletion skipped" reason, fix it (Notes permission, edited record or image) and rerun cleanup.'),
         ('last scheduled run outcome', lambda: bool((last_run(cfg, scheduled=True) or {}).get('success')),
          'Run schedule test; turn on "Chief Intake" in Full Disk Access, approve its Notes prompt, inspect last-scheduled-run.json.'),
     ]
@@ -153,6 +168,11 @@ def main(argv: list[str] | None = None) -> int:
                 for note in value['notes']:
                     print(f"{note['state']}: {note['title']} ({note['note_id']})")
                 print('Last run: ' + json.dumps(value['last_run']))
+                if value['cleanup_failing']:
+                    first = value['cleanup_failing'][0]
+                    print(f"WARNING: cleanup has failed on {CLEANUP_FAILURE_RUNS}+ consecutive runs for "
+                          f"{len(value['cleanup_failing'])} note(s); latest error: {first['last_error']}. "
+                          "Run chief-intake cleanup --dry-run to inspect.")
             return 0
         if args.command == 'doctor':
             return doctor(cfg, source, control, git, pipeline.command_runner)

@@ -11,6 +11,11 @@ from .models import DONE, SUPERSEDED, DELETED, NotesControl
 from .render import expire_images_in_record, parse_front_matter
 from .report import ReportItem
 from .state import StateDB
+from .sweep import is_marker_title
+
+
+class NewerVersion(ValueError):
+    """Expected skip: the note was edited and the newer version will supersede this row."""
 
 
 def vault_path(cfg: Config, relative: str) -> Path:
@@ -39,21 +44,31 @@ def run(cfg: Config, db: StateDB, control: NotesControl, now: datetime,
         try:
             latest = db.latest(row.note_id)
             if latest is None or latest.fingerprint != row.fingerprint:
-                raise ValueError("a newer version exists")
-            if not row.record_path:
-                raise ValueError("record path missing")
-            metadata = parse_front_matter(vault_path(cfg, row.record_path).read_text())
-            if metadata.get('note_id') != row.note_id or metadata.get('fingerprint') != row.fingerprint:
-                raise ValueError("record identity does not match")
-            if len(row.image_paths) != len(row.image_sha256):
-                raise ValueError("image hashes missing")
-            for path, digest in zip(row.image_paths, row.image_sha256):
-                if sha256_file(vault_path(cfg, path)) != digest:
-                    raise ValueError("image hash does not match")
+                raise NewerVersion("a newer version exists")
             fresh = control.current_state(row.note_id)
+            if fresh is None or fresh[0] != cfg.notes_folder:
+                # Already deleted or moved by hand: nothing is left for us to delete.
+                if dry_run:
+                    items.append(ReportItem('cleanup', f'Already removed from {cfg.notes_folder}: {row.title}'))
+                    continue
+                row.status, row.deleted_at = DELETED, now
+                db.upsert(row)
+                db.clear_cleanup_failure(row.note_id)
+                items.append(ReportItem('cleanup', f'Already removed from {cfg.notes_folder}: {row.title}'))
+                continue
+            if not (is_marker_title(row.title) and not row.record_path):
+                if not row.record_path:
+                    raise ValueError("record path missing")
+                metadata = parse_front_matter(vault_path(cfg, row.record_path).read_text())
+                if metadata.get('note_id') != row.note_id or metadata.get('fingerprint') != row.fingerprint:
+                    raise ValueError("record identity does not match")
+                if len(row.image_paths) != len(row.image_sha256):
+                    raise ValueError("image hashes missing")
+                for path, digest in zip(row.image_paths, row.image_sha256):
+                    if sha256_file(vault_path(cfg, path)) != digest:
+                        raise ValueError("image hash does not match")
             # AppleScript dates are whole seconds; the stored date carries microseconds.
-            if (fresh is None or fresh[0] != cfg.notes_folder
-                    or fresh[1].replace(microsecond=0) != row.note_modified.replace(microsecond=0)):
+            if fresh[1].replace(microsecond=0) != row.note_modified.replace(microsecond=0):
                 raise ValueError("fresh Notes folder or modification date does not match")
             if dry_run:
                 items.append(ReportItem('cleanup', f'Would delete note: {row.title}'))
@@ -64,9 +79,12 @@ def run(cfg: Config, db: StateDB, control: NotesControl, now: datetime,
                 raise ValueError("post-delete verification: note still in intake folder")
             row.status, row.deleted_at = DELETED, now
             db.upsert(row)
+            db.clear_cleanup_failure(row.note_id)
             items.append(ReportItem('cleanup', f'Deleted note: {row.title}'))
         except Exception as exc:
             items.append(ReportItem('cleanup', f'Deletion skipped for {row.title}: {exc}'))
+            if not dry_run and not isinstance(exc, NewerVersion):
+                db.record_cleanup_failure(row.note_id, row.title, str(exc))
 
     for row in db.rows_with_status(DONE, SUPERSEDED, DELETED):
         if not row.image_paths or not row.completed_at:

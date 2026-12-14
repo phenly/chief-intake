@@ -33,7 +33,7 @@ def case(tmp_path):
 
 
 @pytest.mark.parametrize('failure', ['record_missing', 'identity', 'fingerprint', 'image_missing',
-                                     'image_hash', 'hash_missing', 'fresh_missing', 'folder',
+                                     'image_hash', 'hash_missing',
                                      'modified', 'fresh_error', 'delete', 'verify', 'verify_error', 'newer'])
 def test_each_deletion_check_fails_closed(case, monkeypatch, failure):
     cfg, db, row, control, record, image = case
@@ -48,10 +48,6 @@ def test_each_deletion_check_fails_closed(case, monkeypatch, failure):
     elif failure == 'hash_missing':
         row.image_sha256 = []
         db.upsert(row)
-    elif failure == 'fresh_missing':
-        control.notes.clear()
-    elif failure == 'folder':
-        control.notes[row.note_id] = ('Other', row.note_modified)
     elif failure == 'modified':
         control.notes[row.note_id] = (cfg.notes_folder, NOW)
     elif failure == 'fresh_error':
@@ -142,3 +138,70 @@ def test_expiry_per_version_and_orphans_after_crash(case, monkeypatch):
     assert db.get(row.note_id, row.fingerprint).images_expired_at == NOW
     assert db.get(row.note_id, newer.fingerprint).image_paths == newer.image_paths
     assert not control.deleted
+
+
+def test_sweep_marker_is_deleted_without_record_or_images(case):
+    cfg, db, row, control, record, image = case
+    marker = replace(row, note_id='sweep', title=' Swept ', record_path=None, record_sha256=None,
+                     image_paths=[], image_sha256=[])
+    db.upsert(marker)
+    control.notes['sweep'] = (cfg.notes_folder, marker.note_modified)
+    db.connection.execute("UPDATE notes SET status='deleted' WHERE note_id='synthetic'")
+    db.connection.commit()
+    items = cleanup.run(cfg, db, control, NOW)
+    assert [i.text for i in items] == ['Deleted note:  Swept ']
+    assert control.deleted == ['sweep']
+
+
+def test_sweep_marker_still_checks_modification_date(case):
+    cfg, db, row, control, _, _ = case
+    db.upsert(replace(row, note_id='sweep', title='Swept', record_path=None, image_paths=[], image_sha256=[]))
+    control.notes['sweep'] = (cfg.notes_folder, NOW)
+    db.connection.execute("UPDATE notes SET status='deleted' WHERE note_id='synthetic'")
+    db.connection.commit()
+    assert 'Deletion skipped' in cleanup.run(cfg, db, control, NOW)[0].text
+    assert control.deleted == []
+
+
+@pytest.mark.parametrize('where', ['missing', 'trash'])
+def test_note_already_gone_is_marked_deleted_once(case, where):
+    cfg, db, row, control, _, _ = case
+    if where == 'missing':
+        control.notes.clear()
+    else:
+        control.notes[row.note_id] = ('Recently Deleted', row.note_modified)
+    items = cleanup.run(cfg, db, control, NOW)
+    assert [i.text for i in items] == ['Already removed from Intake: Sample']
+    assert control.deleted == []
+    saved = db.get(row.note_id, row.fingerprint)
+    assert saved.status == 'deleted' and saved.deleted_at == NOW
+    assert cleanup.run(cfg, db, control, NOW) == []
+
+
+def test_already_gone_dry_run_does_not_change_state(case):
+    cfg, db, row, control, _, _ = case
+    control.notes.clear()
+    cleanup.run(cfg, db, control, NOW, dry_run=True)
+    assert db.get(row.note_id, row.fingerprint).status == 'done'
+
+
+def test_consecutive_failures_counted_reset_on_success_and_benign_not_counted(case, monkeypatch):
+    cfg, db, row, control, record, _ = case
+    control.notes[row.note_id] = (cfg.notes_folder, NOW)  # modification mismatch: a real failure
+    for expected in (1, 2, 3):
+        cleanup.run(cfg, db, control, NOW)
+        assert db.cleanup_failures()[0]['failures'] == expected
+    stuck = db.stuck_cleanup(3)
+    assert len(stuck) == 1 and stuck[0]['title'] == 'Sample' and 'modification' in stuck[0]['last_error']
+    assert db.stuck_cleanup(4) == []
+    control.notes[row.note_id] = (cfg.notes_folder, row.note_modified)
+    cleanup.run(cfg, db, control, NOW)
+    assert db.cleanup_failures() == [] and db.stuck_cleanup(3) == []
+
+
+def test_newer_version_skip_is_not_a_failure(case):
+    cfg, db, row, control, _, _ = case
+    db.upsert(replace(row, fingerprint='new', note_modified=NOW, status='pending'))
+    for _ in range(4):
+        cleanup.run(cfg, db, control, NOW)
+    assert db.cleanup_failures() == []

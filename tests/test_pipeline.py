@@ -445,3 +445,67 @@ def test_expiry_obligation_survives_crash_before_report(env, monkeypatch):
     assert result.success
     assert row.record_path in git('show', '--pretty=format:', '--name-only', 'HEAD').splitlines()
     assert 'Images expired:' in result.report_path.read_text()
+
+
+def sweep_note(note_id='sweep-1', title=' swept ', body='', modified=None):
+    from chief_intake.models import IntakeNote
+    modified = modified or datetime(2026, 11, 5, 9, 30)
+    return IntakeNote(note_id, 'acct', title, (title + '\n' + body).strip(), modified, modified)
+
+
+def test_sweep_marker_reported_not_extracted_and_committed(env):
+    cfg, source, extractor, control, _, git = env
+    source.notes = [sweep_note()]
+    control.notes['sweep-1'] = (cfg.notes_folder, source.notes[0].modified)
+    first = invoke(env)
+    assert first.success, first.errors
+    assert extractor.calls == []
+    assert first.counts['processed'] == 0 and first.counts['sweep'] == 1
+    assert list(cfg.inbox_path.glob('Intake 2026*.md')) == []
+    assert cfg.board_path.read_text().count(' · [[') == 0
+    text = first.report_path.read_text()
+    assert '### Sweep' in text and '- Sweep recorded: captured 2026-11-05' in text
+    assert git('log', '-1', '--pretty=%s') == 'Chief Intake: 0 processed, sweep recorded (run 2026-11-06 12:00)'
+    assert git('log', '--grep=sweep recorded', '--pretty=%s').count('sweep recorded') == 1
+    row = rows(env)[0]
+    assert row.status == 'done' and row.stage_commit_at and row.record_path is None
+    head = git('rev-parse', 'HEAD')
+    second = invoke(env)
+    assert second.report_path is None and git('rev-parse', 'HEAD') == head
+
+
+def test_sweep_marker_with_real_items_names_both(env):
+    cfg, source, extractor, control, _, git = env
+    source.notes = [source.notes[0], sweep_note(title='Swept', body='ignored body')]
+    control.notes['sweep-1'] = (cfg.notes_folder, source.notes[1].modified)
+    result = invoke(env)
+    assert result.success, result.errors
+    assert git('log', '-1', '--pretty=%s') == 'Chief Intake: 1 processed, sweep recorded (run 2026-11-06 12:00)'
+    assert len(extractor.calls) == 1
+
+
+def test_sweeper_title_is_not_a_marker(env):
+    cfg, source, extractor, control, _, _ = env
+    source.notes = [replace(sweep_note(), title='Swept up', text='Swept up')]
+    extractor.answers['sweep-1'] = Extraction(True, 'notice', 'Swept up', 's', 'Me', 'f', model='haiku')
+    control.notes['sweep-1'] = (cfg.notes_folder, source.notes[0].modified)
+    assert invoke(env).counts.get('sweep', 0) == 0
+    assert extractor.calls
+
+
+def test_sweep_marker_deleted_by_cleanup_after_retention(env):
+    cfg, source, extractor, control, _, _ = env
+    source.notes = [sweep_note()]
+    control.notes['sweep-1'] = (cfg.notes_folder, source.notes[0].modified)
+    invoke(env)
+    early = pipeline.run(*env[:5], NOW + timedelta(days=13))
+    assert control.deleted == []
+    late = pipeline.run(*env[:5], NOW + timedelta(days=15))
+    assert control.deleted == ['sweep-1']
+    assert any(i.text.strip() == 'Deleted note:  swept'.strip() for i in late.items)
+    assert rows_by_status(env, 'deleted')
+
+
+def rows_by_status(env, status):
+    with StateDB(env[0].state_dir / 'state.db') as db:
+        return db.rows_with_status(status)

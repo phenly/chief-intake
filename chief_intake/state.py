@@ -42,7 +42,30 @@ class StateDB:
                                     "finished TEXT, counts TEXT, dry_run INTEGER NOT NULL DEFAULT 0)")
 
             self.connection.execute("CREATE TABLE IF NOT EXISTS cleanup_pending (identity TEXT PRIMARY KEY, record_path TEXT, message TEXT, report_path TEXT)")
+            self.connection.execute("CREATE TABLE IF NOT EXISTS cleanup_failures (note_id TEXT PRIMARY KEY, title TEXT NOT NULL, failures INTEGER NOT NULL, last_error TEXT)")
             self.connection.execute("CREATE TABLE IF NOT EXISTS outputs (path TEXT PRIMARY KEY, sha256 TEXT NOT NULL, pending INTEGER NOT NULL, eligible INTEGER NOT NULL)")
+
+    def record_cleanup_failure(self, note_id: str, title: str, error: str) -> None:
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO cleanup_failures VALUES (?, ?, 1, ?) ON CONFLICT(note_id) DO UPDATE SET "
+                "failures=failures+1, title=excluded.title, last_error=excluded.last_error",
+                (note_id, title, error))
+
+    def clear_cleanup_failure(self, note_id: str) -> None:
+        with self.connection:
+            self.connection.execute("DELETE FROM cleanup_failures WHERE note_id=?", (note_id,))
+
+    def cleanup_failures(self) -> list[dict]:
+        try:
+            raw = self.connection.execute("SELECT * FROM cleanup_failures ORDER BY note_id").fetchall()
+        except sqlite3.OperationalError:  # state written before this table existed
+            return []
+        return [dict(r) for r in raw]
+
+    def stuck_cleanup(self, threshold: int = 3) -> list[dict]:
+        """Notes whose deletion failed on at least `threshold` consecutive cleanups."""
+        return [r for r in self.cleanup_failures() if r["failures"] >= threshold]
 
     def pending_cleanup(self) -> list[sqlite3.Row]:
         return self.connection.execute(
