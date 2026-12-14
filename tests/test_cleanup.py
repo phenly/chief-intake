@@ -85,6 +85,24 @@ def test_happy_path_and_dry_run(case):
     assert cleanup.run(cfg, db, control, NOW) == []
 
 
+def test_whole_second_notes_date_matches_fractional_stored_date(case):
+    # The SQLite reader stores microseconds; AppleScript truncates to whole seconds.
+    cfg, db, row, control, _, _ = case
+    stored = datetime(2026, 10, 17, 13, 31, 28, 995010)
+    db.upsert(replace(row, note_modified=stored))
+    control.notes[row.note_id] = (cfg.notes_folder, stored.replace(microsecond=0))
+    assert 'Deleted note' in cleanup.run(cfg, db, control, NOW)[0].text
+
+
+def test_one_second_later_notes_date_still_blocks(case):
+    cfg, db, row, control, _, _ = case
+    stored = datetime(2026, 10, 17, 13, 31, 28, 995010)
+    db.upsert(replace(row, note_modified=stored))
+    control.notes[row.note_id] = (cfg.notes_folder, datetime(2026, 10, 17, 13, 31, 29))
+    assert 'Deletion skipped' in cleanup.run(cfg, db, control, NOW)[0].text
+    assert not control.deleted
+
+
 @pytest.mark.parametrize('status', ['pending', 'waiting', 'in_progress', 'needs_attention', 'superseded'])
 def test_non_done_never_deleted(case, status):
     cfg, db, row, control, _, _ = case

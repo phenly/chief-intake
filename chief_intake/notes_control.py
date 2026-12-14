@@ -25,7 +25,9 @@ on run argv
     tell application "Notes"
         if not (exists note id (item 1 of argv)) then return "MISSING"
         set n to note id (item 1 of argv)
-        set folderName to name of container of n
+        -- Two steps: Notes 4.13 (macOS 27.2) fails the chained form with -1728.
+        set c to container of n
+        set folderName to name of c
         set d to modification date of n
     end tell
     set stamp to my pad(year of d, 4) & "-" & my pad((month of d) as integer, 2) & "-" & my pad(day of d, 2) & "T" & my pad(hours of d, 2) & ":" & my pad(minutes of d, 2) & ":" & my pad(seconds of d, 2)

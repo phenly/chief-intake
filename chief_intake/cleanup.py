@@ -51,7 +51,9 @@ def run(cfg: Config, db: StateDB, control: NotesControl, now: datetime,
                 if sha256_file(vault_path(cfg, path)) != digest:
                     raise ValueError("image hash does not match")
             fresh = control.current_state(row.note_id)
-            if fresh is None or fresh[0] != cfg.notes_folder or fresh[1] != row.note_modified:
+            # AppleScript dates are whole seconds; the stored date carries microseconds.
+            if (fresh is None or fresh[0] != cfg.notes_folder
+                    or fresh[1].replace(microsecond=0) != row.note_modified.replace(microsecond=0)):
                 raise ValueError("fresh Notes folder or modification date does not match")
             if dry_run:
                 items.append(ReportItem('cleanup', f'Would delete note: {row.title}'))

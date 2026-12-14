@@ -70,3 +70,13 @@ def test_fake():
     assert control.current_state("a") is None and control.deleted == ["a"]
     with pytest.raises(NotesControlError):
         control.delete("missing")
+
+
+def test_state_resolves_container_before_reading_its_name():
+    # Notes 4.13 (macOS 27.2) fails a chained "name of container of n" with -1728,
+    # but resolves the container when it is fetched into a variable first.
+    run, calls = runner("intake\n2026-11-06T07:08:09\n")
+    AppleScriptNotesControl(run).current_state("synthetic")
+    script = calls[0][2]
+    assert "name of container of" not in script
+    assert "set c to container of n" in script and "name of c" in script
